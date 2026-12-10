@@ -216,7 +216,9 @@ class _DriverDashboardState extends State<DriverDashboard>
       final scheduled = trips.where(
         (trip) => DashboardTripState(trip).approved,
       );
-      final completed = trips.where((trip) => trip['status'] == 'completed');
+      final completed = trips.where(
+        (trip) => DashboardTripState(trip).completed,
+      );
       setState(() {
         _activeTrip = selectedTrip;
         _myTripsCount = trips.length - completed.length;
@@ -829,7 +831,7 @@ class _DriverDashboardState extends State<DriverDashboard>
                   children: [
                     Expanded(
                       child: SizedBox(
-                        height: 112,
+                        height: 128,
                         child: _tripActionButton(
                           icon: Icons.assignment_outlined,
                           title: 'My Trips',
@@ -842,7 +844,7 @@ class _DriverDashboardState extends State<DriverDashboard>
                     const SizedBox(width: 12),
                     Expanded(
                       child: SizedBox(
-                        height: 112,
+                        height: 128,
                         child: _tripActionButton(
                           icon: Icons.history_outlined,
                           title: 'History',
@@ -855,7 +857,7 @@ class _DriverDashboardState extends State<DriverDashboard>
                     const SizedBox(width: 12),
                     Expanded(
                       child: SizedBox(
-                        height: 112,
+                        height: 128,
                         child: _tripActionButton(
                           icon: Icons.schedule_outlined,
                           title: 'Scheduled Trips',
@@ -902,13 +904,13 @@ class _DriverDashboardState extends State<DriverDashboard>
       ),
       child: SizedBox(
         width: double.infinity,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Stack(
-                clipBehavior: Clip.none,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 22, 4, 4),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   Container(
                     width: 42,
@@ -919,36 +921,36 @@ class _DriverDashboardState extends State<DriverDashboard>
                     ),
                     child: Icon(icon, size: 24, color: green),
                   ),
-                  if (badgeCount > 0) _buildUnreadBadge(badgeCount),
+                  const SizedBox(height: 6),
+                  Text(
+                    title,
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: textColor,
+                      height: 1.2,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 8.5,
+                      color: Color(0xFF7C7C7C),
+                      height: 1.1,
+                    ),
+                  ),
                 ],
               ),
-              const SizedBox(height: 6),
-              Text(
-                title,
-                textAlign: TextAlign.center,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  color: textColor,
-                  height: 1.2,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                subtitle,
-                textAlign: TextAlign.center,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 8.5,
-                  color: Color(0xFF7C7C7C),
-                  height: 1.1,
-                ),
-              ),
-            ],
-          ),
+            ),
+            if (badgeCount > 0) _buildUnreadBadge(badgeCount, right: 3, top: 3),
+          ],
         ),
       ),
     );

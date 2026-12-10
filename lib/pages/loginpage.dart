@@ -1,10 +1,8 @@
 import 'dart:async';
-import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'offline_trips_page.dart';
-import '../services/offline_trips.dart';
 import 'package:http/http.dart' as http;
 
 import '../services/auth_service.dart';
@@ -85,15 +83,7 @@ class _LoginPageState extends State<LoginPage>
         return;
       }
 
-      if (!await OfflineTrips.instance.isEnrolled() && mounted) {
-        await Navigator.of(context).push<void>(
-          MaterialPageRoute(
-            builder: (_) =>
-                const OfflineTripsPage(allowEnrollment: true, setupOnly: true),
-          ),
-        );
-      }
-      if (mounted) Navigator.pushReplacementNamed(context, '/dashboard');
+      Navigator.of(context).pushReplacementNamed('/dashboard');
     } on TimeoutException {
       if (mounted) {
         _showMessage(
@@ -470,106 +460,29 @@ class _FleetAtmosphere extends StatelessWidget {
             ),
           ),
         ),
-        CustomPaint(painter: _RoadMapPainter()),
-        Positioned(
-          right: -80,
-          top: -60,
-          child: Container(
-            width: 280,
-            height: 280,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: Colors.white.withValues(alpha: 0.06),
-            ),
-          ),
-        ),
-        Positioned(
-          left: -100,
-          bottom: -40,
-          child: Container(
-            width: 320,
-            height: 320,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: const Color(0xFFB7E4C7).withValues(alpha: 0.08),
-            ),
-          ),
-        ),
+        CustomPaint(painter: _BackgroundGridPainter()),
       ],
     );
   }
 }
 
-class _RoadMapPainter extends CustomPainter {
+class _BackgroundGridPainter extends CustomPainter {
+  const _BackgroundGridPainter();
+
   @override
   void paint(Canvas canvas, Size size) {
-    final road = Paint()
-      ..color = Colors.white.withValues(alpha: 0.08)
-      ..strokeWidth = 18
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round;
-
-    final path = Path()
-      ..moveTo(-20, size.height * 0.72)
-      ..quadraticBezierTo(
-        size.width * 0.28,
-        size.height * 0.55,
-        size.width * 0.48,
-        size.height * 0.68,
-      )
-      ..quadraticBezierTo(
-        size.width * 0.72,
-        size.height * 0.82,
-        size.width + 40,
-        size.height * 0.45,
-      );
-    canvas.drawPath(path, road);
-
-    final dash = Paint()
-      ..color = Colors.white.withValues(alpha: 0.22)
-      ..strokeWidth = 2.5
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round;
-
-    final metrics = path.computeMetrics();
-    for (final m in metrics) {
-      double d = 0;
-      while (d < m.length) {
-        final next = math.min(d + 14, m.length);
-        canvas.drawPath(m.extractPath(d, next), dash);
-        d += 28;
-      }
-    }
-
     final grid = Paint()
-      ..color = Colors.white.withValues(alpha: 0.045)
+      ..color = const Color(0x0BFFFFFF)
       ..strokeWidth = 1;
-    const step = 48.0;
-    for (double x = 0; x < size.width; x += step) {
+    const spacing = 48.0;
+    for (double x = 0; x < size.width; x += spacing) {
       canvas.drawLine(Offset(x, 0), Offset(x, size.height), grid);
     }
-    for (double y = 0; y < size.height; y += step) {
+    for (double y = 0; y < size.height; y += spacing) {
       canvas.drawLine(Offset(0, y), Offset(size.width, y), grid);
-    }
-
-    final node = Paint()..color = Colors.white.withValues(alpha: 0.2);
-    final nodes = [
-      Offset(size.width * 0.18, size.height * 0.28),
-      Offset(size.width * 0.42, size.height * 0.22),
-      Offset(size.width * 0.66, size.height * 0.34),
-      Offset(size.width * 0.78, size.height * 0.58),
-    ];
-    for (final p in nodes) {
-      canvas.drawCircle(p, 4.5, node);
-    }
-    final link = Paint()
-      ..color = Colors.white.withValues(alpha: 0.12)
-      ..strokeWidth = 1.4;
-    for (var i = 0; i < nodes.length - 1; i++) {
-      canvas.drawLine(nodes[i], nodes[i + 1], link);
     }
   }
 
   @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+  bool shouldRepaint(_BackgroundGridPainter oldDelegate) => false;
 }

@@ -3,21 +3,39 @@ import '../widgets/skeleton_widgets.dart';
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../theme/app_theme.dart';
 import 'package:open_filex/open_filex.dart';
 
 import '../services/trip_service.dart';
+import '../services/auth_service.dart';
+import '../services/time_format.dart';
 import '../widgets/interaction_loading_overlay.dart';
+import '../widgets/recorded_trip_route.dart';
 
-class Trip {
-  const Trip({
+typedef _TravelLeg = ({
+  String number,
+  String route,
+  String scheduled,
+  String departure,
+  String arrival,
+});
+
+class _HistoryTrip {
+  const _HistoryTrip({
     required this.id,
     required this.route,
     required this.date,
     required this.distance,
     required this.duration,
     required this.status,
+    required this.vehicle,
+    required this.purpose,
+    required this.createdBy,
+    required this.plannedDeparture,
+    required this.plannedReturn,
+    required this.passengers,
     required this.movements,
   });
 
@@ -27,7 +45,13 @@ class Trip {
   final String distance;
   final String duration;
   final String status;
-  final List<Map<String, dynamic>> movements;
+  final String vehicle;
+  final String purpose;
+  final String createdBy;
+  final String plannedDeparture;
+  final String plannedReturn;
+  final List<String> passengers;
+  final List<_TravelLeg> movements;
 }
 
 class HistoryPage extends StatefulWidget {
@@ -54,10 +78,11 @@ class _HistoryPageState extends State<HistoryPage> with WidgetsBindingObserver {
   bool _isLoading = true;
   bool _isPageVisible = true;
   bool _isRefreshRunning = false;
-  final bool _isDialogOpen = false;
+  bool _isDialogOpen = false;
   final Set<String> _downloadingTripIds = {};
-  List<Trip> _trips = [];
+  List<_HistoryTrip> _trips = [];
   Timer? _refreshTimer;
+  Timer? _searchDebounce;
 
   // Search and pagination state
   final _searchController = TextEditingController();
@@ -97,6 +122,7 @@ class _HistoryPageState extends State<HistoryPage> with WidgetsBindingObserver {
   @override
   void dispose() {
     _refreshTimer?.cancel();
+    _searchDebounce?.cancel();
     _searchController.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -173,7 +199,7 @@ class _HistoryPageState extends State<HistoryPage> with WidgetsBindingObserver {
     }
   }
 
-  bool _hasTripsChanged(List<Trip> nextTrips) {
+  bool _hasTripsChanged(List<_HistoryTrip> nextTrips) {
     if (_trips.length != nextTrips.length) return true;
     for (var i = 0; i < nextTrips.length; i++) {
       final current = _trips[i];
@@ -183,34 +209,93 @@ class _HistoryPageState extends State<HistoryPage> with WidgetsBindingObserver {
           current.date != next.date ||
           current.distance != next.distance ||
           current.duration != next.duration ||
-          current.status != next.status) {
+          current.status != next.status ||
+          current.vehicle != next.vehicle ||
+          current.purpose != next.purpose ||
+          current.createdBy != next.createdBy ||
+          current.plannedDeparture != next.plannedDeparture ||
+          current.plannedReturn != next.plannedReturn ||
+          !listEquals(current.passengers, next.passengers) ||
+          !listEquals(current.movements, next.movements)) {
         return true;
       }
     }
     return false;
   }
 
-  Trip _tripFromApi(Map<String, dynamic> data) {
-    final origin = (data['origin'] ?? '').toString();
-    final destination = (data['destination'] ?? '').toString();
-    final departure = DateTime.tryParse(
-      data['scheduled_departure']?.toString() ?? '',
-    );
-    final distance = data['total_distance']?.toString() ?? '0';
-    return Trip(
+  _HistoryTrip _tripFromApi(Map<String, dynamic> data) {
+    final route = _route(data);
+    final departure = PhilippineTime.parseInstant(data['scheduled_departure']);
+    final vehicle = data['vehicle'] is Map ? data['vehicle'] as Map : const {};
+    final vehicleName = _text(vehicle['name'] ?? data['vehicle_name']);
+    final plate = _text(vehicle['plate_no'] ?? data['plate_no']);
+    final movements = [
+      for (final movement in _rows(data['movements']))
+        (
+          number: _text(movement['movement_no']),
+          route: _route(movement),
+          scheduled: _time(movement['scheduled_departure']),
+          departure: _time(movement['actual_departure_at']),
+          arrival: _time(movement['actual_arrival_at']),
+        ),
+    ];
+    final outbound = movements.where((leg) => leg.number == '1').firstOrNull;
+    final returning = movements.where((leg) => leg.number == '2').firstOrNull;
+    final distance = _text(data['total_distance']);
+    return _HistoryTrip(
       id: (data['id'] ?? '').toString(),
-      route: '$origin to $destination',
-      date: departure == null ? '—' : _formatDate(departure.toLocal()),
-      distance: '$distance km',
+      route: route,
+      date: departure == null
+          ? '—'
+          : _formatDate(departure.add(const Duration(hours: 8))),
+      distance: distance.isEmpty ? '—' : '$distance km',
       duration: '—',
       status: 'Completed',
-      movements:
-          (data['movements'] is List ? data['movements'] as List : const [])
-              .whereType<Map>()
-              .map((movement) => Map<String, dynamic>.from(movement))
-              .toList(),
+      vehicle: [
+        if (vehicleName.isNotEmpty) vehicleName,
+        if (plate.isNotEmpty) plate,
+      ].join(' · '),
+      purpose: _text(data['purpose']),
+      createdBy: switch (data['source']) {
+        'admin' => 'Admin',
+        'driver' => 'Driver',
+        _ => '',
+      },
+      plannedDeparture: outbound?.scheduled.isNotEmpty == true
+          ? outbound!.scheduled
+          : _time(data['scheduled_departure']),
+      plannedReturn: returning?.scheduled.isNotEmpty == true
+          ? returning!.scheduled
+          : _time(data['return_scheduled_departure']),
+      passengers: [
+        for (final passenger in _rows(data['passengers']))
+          if (_text(passenger['name']).isNotEmpty)
+            [
+              _text(passenger['name']),
+              if (_text(passenger['designation']).isNotEmpty)
+                _text(passenger['designation']),
+            ].join(' · '),
+      ],
+      movements: movements,
     );
   }
+
+  static Iterable<Map> _rows(Object? value) =>
+      value is List ? value.whereType<Map>() : const [];
+
+  static String _text(Object? value) => value?.toString().trim() ?? '';
+
+  static String _route(Map data) {
+    final origin = _text(data['origin']);
+    final destination = _text(data['destination']);
+    if (origin.isEmpty && destination.isEmpty) return 'Route not recorded';
+    return '${origin.isEmpty ? 'Unknown origin' : origin} to ${destination.isEmpty ? 'Unknown destination' : destination}';
+  }
+
+  static String _time(Object? value) =>
+      PhilippineTime.parseInstant(value) == null
+      ? ''
+      : PhilippineTime.format(value.toString(), separator: ' ');
 
   String _formatDate(DateTime date) =>
       '${_month(date.month)} ${date.day}, ${date.year}';
@@ -288,7 +373,8 @@ class _HistoryPageState extends State<HistoryPage> with WidgetsBindingObserver {
                         ? ListView.builder(
                             padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
                             itemCount: 5,
-                            itemBuilder: (context, index) => SkeletonWidgets.tripCard(),
+                            itemBuilder: (context, index) =>
+                                SkeletonWidgets.tripCard(),
                           )
                         : filteredTrips.isEmpty
                         ? _buildEmptyState()
@@ -310,51 +396,50 @@ class _HistoryPageState extends State<HistoryPage> with WidgetsBindingObserver {
 
   Widget _buildSearchBar() {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
-      child: GlassCard(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        borderRadius: 12,
-        child: Row(
-          children: [
-            const Icon(Icons.search, color: AppColors.mutedDark, size: 20),
-            const SizedBox(width: 10),
-            Expanded(
-              child: TextField(
-                controller: _searchController,
-                onChanged: (value) {
-                  // Debounce search - wait 500ms after user stops typing
-                  Future.delayed(const Duration(milliseconds: 500), () {
-                    if (_searchController.text == value) {
-                      _onSearchChanged(value);
-                    }
-                  });
-                },
-                decoration: const InputDecoration(
-                  hintText: 'Search trips...',
-                  hintStyle: TextStyle(
-                    fontSize: 13,
-                    color: AppColors.mutedDark,
-                  ),
-                  border: InputBorder.none,
-                  isDense: true,
-                  contentPadding: EdgeInsets.zero,
+      padding: const EdgeInsets.fromLTRB(24, 6, 24, 12),
+      child: TextField(
+        controller: _searchController,
+        onChanged: (value) {
+          _searchDebounce?.cancel();
+          _searchDebounce = Timer(const Duration(milliseconds: 500), () {
+            _onSearchChanged(value);
+          });
+        },
+        decoration: InputDecoration(
+          hintText: 'Search trips...',
+          hintStyle: const TextStyle(fontSize: 13, color: AppColors.mutedDark),
+          filled: true,
+          fillColor: AppColors.glassFill,
+          prefixIcon: const Icon(
+            Icons.search,
+            color: AppColors.mutedDark,
+            size: 20,
+          ),
+          suffixIcon: _searchQuery.isEmpty
+              ? null
+              : IconButton(
+                  icon: const Icon(Icons.clear, size: 18),
+                  onPressed: () {
+                    _searchDebounce?.cancel();
+                    _searchController.clear();
+                    _onSearchChanged('');
+                  },
+                  tooltip: 'Clear search',
                 ),
-                style: const TextStyle(fontSize: 14),
-              ),
-            ),
-            if (_searchQuery.isNotEmpty)
-              IconButton(
-                icon: const Icon(Icons.clear, size: 18),
-                onPressed: () {
-                  _searchController.clear();
-                  _onSearchChanged('');
-                },
-                tooltip: 'Clear search',
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-              ),
-          ],
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 14,
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderSide: const BorderSide(color: borderColor),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderSide: const BorderSide(color: green, width: 1.5),
+            borderRadius: BorderRadius.circular(12),
+          ),
         ),
+        style: const TextStyle(fontSize: 14),
       ),
     );
   }
@@ -468,7 +553,7 @@ class _HistoryPageState extends State<HistoryPage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildTripCard(Trip trip) {
+  Widget _buildTripCard(_HistoryTrip trip) {
     return GlassCard(
       padding: EdgeInsets.zero,
       borderRadius: 12,
@@ -544,45 +629,145 @@ class _HistoryPageState extends State<HistoryPage> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> _showTripDetails(Trip trip) async {
-    String time(Map<String, dynamic> movement, String key) {
-      final value = DateTime.tryParse('${movement[key] ?? ''}')?.toLocal();
-      return value == null ? 'Not recorded' : _formatDateTime(value);
-    }
-
-    await showDialog<void>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: Text(trip.route),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Status: ${trip.status}'),
-              for (final movement in trip.movements) ...[
-                const SizedBox(height: 10),
-                Text(
-                  'Movement ${movement['movement_no']}: ${movement['origin']} to ${movement['destination']}',
+  Future<void> _showTripDetails(_HistoryTrip trip) async {
+    if (_isDialogOpen) return;
+    _isDialogOpen = true;
+    try {
+      final driver = await AuthService.getName().onError((_, _) => null);
+      if (!mounted) return;
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (context) => Scaffold(
+            appBar: AppBar(
+              title: const Text('Trip Details'),
+              backgroundColor: Colors.white,
+              foregroundColor: textColor,
+            ),
+            body: ShellAtmosphere(
+              child: SafeArea(
+                top: false,
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(16, 20, 16, 24),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 680),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(
+                            trip.route,
+                            style: Theme.of(context).textTheme.headlineSmall
+                                ?.copyWith(fontWeight: FontWeight.w700),
+                          ),
+                          const SizedBox(height: 8),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: _buildCompletedBadge(),
+                          ),
+                          const SizedBox(height: 16),
+                          _detailSection('Trip information', [
+                            _detail('Driver', _text(driver)),
+                            _detail('Vehicle', trip.vehicle),
+                            _detail('Created by', trip.createdBy),
+                            _detail('Purpose', trip.purpose),
+                          ]),
+                          _detailSection('Passengers', [
+                            if (trip.passengers.isEmpty)
+                              const Text('None recorded'),
+                            for (final passenger in trip.passengers)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 6),
+                                child: Text(passenger),
+                              ),
+                          ]),
+                          _detailSection('Planned schedule', [
+                            _detail(
+                              'Scheduled departure',
+                              trip.plannedDeparture,
+                            ),
+                            _detail(
+                              'Scheduled return departure',
+                              trip.plannedReturn,
+                            ),
+                          ]),
+                          _detailSection('Actual travel', [
+                            _detail(
+                              'Total distance',
+                              trip.distance == '—' ? '' : trip.distance,
+                            ),
+                            if (trip.movements.isEmpty)
+                              const Text('No travel times recorded.'),
+                            for (final leg in trip.movements) ...[
+                              const Divider(color: borderColor),
+                              _detail(switch (leg.number) {
+                                '1' => 'Outbound',
+                                '2' => 'Return',
+                                _ => 'Travel leg',
+                              }, leg.route),
+                              _detail('Actual departure', leg.departure),
+                              _detail('Actual arrival', leg.arrival),
+                            ],
+                          ]),
+                          _detailSection('Actual route', [
+                            if (int.tryParse(trip.id) != null)
+                              RecordedTripRoute(tripId: trip.id)
+                            else
+                              const Text('No recorded route available.'),
+                          ]),
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
-                Text('Departure: ${time(movement, 'actual_departure_at')}'),
-                Text('Arrival: ${time(movement, 'actual_arrival_at')}'),
-              ],
-            ],
+              ),
+            ),
           ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Close'),
-          ),
-        ],
-      ),
-    );
+      );
+    } finally {
+      _isDialogOpen = false;
+    }
   }
 
-  String _formatDateTime(DateTime value) =>
-      '${_month(value.month)} ${value.day}, ${value.year} ${value.hour == 0 ? 12 : (value.hour > 12 ? value.hour - 12 : value.hour)}:${value.minute.toString().padLeft(2, '0')} ${value.hour >= 12 ? 'PM' : 'AM'}';
+  Widget _detailSection(String title, List<Widget> children) => Container(
+    margin: const EdgeInsets.only(bottom: 12),
+    padding: const EdgeInsets.all(16),
+    decoration: BoxDecoration(
+      color: Colors.white,
+      border: Border.all(color: borderColor),
+      borderRadius: BorderRadius.circular(14),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          title,
+          style: const TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.w700,
+            color: AppColors.primaryDark,
+          ),
+        ),
+        const SizedBox(height: 12),
+        ...children,
+      ],
+    ),
+  );
+
+  Widget _detail(String label, String value) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: const TextStyle(fontSize: 12, color: AppColors.mutedDark),
+        ),
+        const SizedBox(height: 2),
+        Text(value.isEmpty ? 'Not recorded' : value),
+      ],
+    ),
+  );
 
   Future<void> _downloadPdf(String tripId) async {
     if (_downloadingTripIds.contains(tripId)) return;

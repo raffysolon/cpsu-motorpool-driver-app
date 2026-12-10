@@ -26,6 +26,20 @@ void main() {
   final pending = trip(5, 'pending', '2026-12-05 08:00:00');
   final eligible = trip(6, 'approved', '2026-12-05 08:10:00');
 
+  test('completed trips are never selected for the dashboard card', () {
+    final completed = trip(10, 'completed', '2026-12-05 08:00:00');
+    final effectivelyCompleted = {
+      ...trip(11, 'active', '2026-12-05 08:00:00', outbound: 'active'),
+      'effective_status': 'completed',
+    };
+    expect(
+      DashboardTripState.select([completed, effectivelyCompleted], now),
+      isNull,
+    );
+    expect(DashboardTripState.select([completed, pending], now), pending);
+    expect(DashboardTripState(effectivelyCompleted).action, isNull);
+  });
+
   test('approved and pending tickets show their real server status', () {
     expect(DashboardTripState(future).label, 'SCHEDULED');
     expect(DashboardTripState(future).approved, isTrue);

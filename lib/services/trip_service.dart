@@ -7,6 +7,34 @@ import 'offline_trips.dart';
 import 'api_config.dart';
 
 class TripService {
+  static Future<List<Map<String, dynamic>>> getMyRecordedRoute(
+    String tripId,
+  ) async {
+    final token = await AuthService.getToken();
+    if (token == null || token.isEmpty) {
+      throw Exception('Authentication token not found');
+    }
+    final response = await http
+        .get(
+          ApiConfig.apiUri('my-trips/$tripId/recorded-route'),
+          headers: {
+            'Accept': 'application/json',
+            'Authorization': 'Bearer $token',
+          },
+        )
+        .timeout(const Duration(seconds: 20));
+    if (response.statusCode != 200 || await AuthService.getToken() != token) {
+      throw Exception(
+        'Unable to load the recorded route (${response.statusCode}).',
+      );
+    }
+    final body = jsonDecode(response.body);
+    if (body is! Map || body['legs'] is! List) {
+      throw const FormatException('Invalid recorded route response.');
+    }
+    return (body['legs'] as List).whereType<Map<String, dynamic>>().toList();
+  }
+
   static Future<List<Map<String, dynamic>>> getSavedDestinations() async {
     final token = await AuthService.getToken();
     final response = await http.get(

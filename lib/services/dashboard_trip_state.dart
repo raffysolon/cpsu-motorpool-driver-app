@@ -25,7 +25,7 @@ class DashboardTripState {
   }
 
   String get label {
-    if (_status == 'completed') return 'COMPLETED';
+    if (completed) return 'COMPLETED';
     if (_status == 'active') {
       if (_leg(2) == 'active') return 'RETURN IN PROGRESS';
       if (_leg(1) == 'completed') return 'AWAITING RETURN';
@@ -48,12 +48,18 @@ class DashboardTripState {
     _ => null,
   };
 
-  bool get approved => _status == 'approved' || _status == 'scheduled';
+  bool get completed =>
+      _status == 'completed' ||
+      trip['effective_status']?.toString().trim().toLowerCase() == 'completed';
+
+  bool get approved =>
+      !completed && (_status == 'approved' || _status == 'scheduled');
 
   static TripRow? select(Iterable<TripRow> trips, DateTime now) {
-    TripRow? active, startable, upcoming, pending, missed, completed;
+    TripRow? active, startable, upcoming, pending, missed;
     for (final trip in trips) {
       final state = DashboardTripState(trip);
+      if (state.completed) continue;
       if (state._status == 'active') {
         if (active == null ||
             (DashboardTripState(active).action == null &&
@@ -79,13 +85,11 @@ class DashboardTripState {
         }
       } else if (state._status == 'pending') {
         pending ??= trip;
-      } else if (state._status == 'completed') {
-        completed ??= trip;
       }
     }
     if (active != null && DashboardTripState(active).action != null) {
       return active;
     }
-    return startable ?? upcoming ?? active ?? pending ?? missed ?? completed;
+    return startable ?? upcoming ?? active ?? pending ?? missed;
   }
 }
