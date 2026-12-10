@@ -56,6 +56,17 @@ class _NotificationsState extends State<Notifications>
         _isLoading = false;
         _error = null;
       });
+      try {
+        final scope = await AuthService.getNotificationAccountScope();
+        if (scope != null && scope.isNotEmpty) {
+          await NotificationSoundService.instance.observeNotifications(
+            accountScope: scope,
+            notifications: notifications,
+          );
+        }
+      } catch (_) {
+        /* Sound preferences must not hide a loaded inbox. */
+      }
     } catch (_) {
       if (mounted) {
         setState(() {
