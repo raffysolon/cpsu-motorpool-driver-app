@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
 import '../services/offline_trips.dart';
+import '../widgets/tracker_start_confirmation.dart';
 
 enum OfflineCacheState {
   checking('Checking connection'),
@@ -135,14 +136,31 @@ class _OfflineTripsPageState extends State<OfflineTripsPage>
     unawaited(_sync(refresh: true));
   });
 
-  Future<void> _record(int trip, int sequence) => _run(() async {
-    final account = _account!;
-    await _service.record(account, trip, sequence);
-    final data = await _service.view(account);
-    if (!mounted) return;
-    setState(() => _data = data);
-    unawaited(_sync());
-  });
+  Future<void> _record(int trip, int sequence) async {
+    final account = _account;
+    if (_busy || account == null) return;
+
+    Future<void> record() async {
+      if (_busy || _account != account) return;
+      await _run(() async {
+        await _service.record(account, trip, sequence);
+        final data = await _service.view(account);
+        if (!mounted) return;
+        setState(() => _data = data);
+        unawaited(_sync());
+      });
+    }
+
+    if (sequence == 1 || sequence == 3) {
+      await confirmTrackerBeforeStart(
+        context,
+        isReturn: sequence == 3,
+        start: record,
+      );
+    } else {
+      await record();
+    }
+  }
 
   Future<void> _sync({bool refresh = false}) async {
     final account = _account;
@@ -413,13 +431,34 @@ class _OfflineTripsPageState extends State<OfflineTripsPage>
               const Text(
                 'Trip completion is pending. Keep the tracker powered on until GPS upload is confirmed.',
               ),
-            for (final trip in confirmed.reversed.take(3))
-              ListTile(
-                title: Text("Trip #${trip['trip_id']} completion confirmed"),
-                trailing: TextButton(
-                  onPressed: () => _showTracking(trip['trip_id'] as int),
-                  child: const Text('Tracker status'),
-                ),
+            if (confirmed.isNotEmpty)
+              ExpansionTile(
+                title: const Text('Cached completed trips'),
+                subtitle: const Text('Saved on this device'),
+                children: [
+                  for (final trip in confirmed.reversed)
+                    ListTile(
+                      title: Text(
+                        "Trip #${trip['trip_id']}"
+                        "${trip['destination'] == null ? '' : ' · ${trip['destination']}'}",
+                      ),
+                      subtitle: Text(
+                        [
+                          if (trip['origin'] != null) "From: ${trip['origin']}",
+                          if (trip['purpose'] != null) "Purpose: ${trip['purpose']}",
+                          if (trip['vehicle'] != null) "Vehicle: ${trip['vehicle']}",
+                          if (trip['started_at'] != null)
+                            "Departed: ${_time(trip['started_at'])}",
+                          if (trip['occurred_at'] != null)
+                            "Completed: ${_time(trip['occurred_at'])}",
+                        ].join('\n'),
+                      ),
+                      trailing: TextButton(
+                        onPressed: () => _showTracking(trip['trip_id'] as int),
+                        child: const Text('Tracker status'),
+                      ),
+                    ),
+                ],
               ),
             for (final action in offlineRows(
               data['confirmed_actions'],

@@ -11,6 +11,7 @@ import '../services/notification_service.dart';
 import '../services/trip_service.dart';
 import '../services/time_format.dart';
 import '../widgets/interaction_loading_overlay.dart';
+import '../widgets/tracker_start_confirmation.dart';
 
 class Trip {
   const Trip({
@@ -304,16 +305,19 @@ class _ScheduledTripsPageState extends State<ScheduledTripsPage>
     );
   }
 
-  Widget _buildTripCard(Trip trip) {
+  bool _canStart(Trip trip) {
     final now = PhilippineTime.now();
     final scheduledDate = trip.departureTime;
     final sameDay =
         now.year == scheduledDate.year &&
         now.month == scheduledDate.month &&
         now.day == scheduledDate.day;
-    final canStart =
-        sameDay &&
+    return sameDay &&
         !now.isBefore(scheduledDate.subtract(const Duration(minutes: 10)));
+  }
+
+  Widget _buildTripCard(Trip trip) {
+    final canStart = _canStart(trip);
     return GlassCard(
       padding: EdgeInsets.zero,
       borderRadius: 12,
@@ -409,7 +413,13 @@ class _ScheduledTripsPageState extends State<ScheduledTripsPage>
     );
   }
 
-  Future<void> _startTrip(String tripId) async {
+  Future<void> _startTrip(String tripId) => confirmTrackerBeforeStart(
+    context,
+    start: () => _submitStart(tripId),
+  );
+
+  Future<void> _submitStart(String tripId) async {
+    if (!_trips.any((trip) => trip.id == tripId && _canStart(trip))) return;
     try {
       await TripService.startTrip(int.tryParse(tripId) ?? 0);
       if (!mounted) return;

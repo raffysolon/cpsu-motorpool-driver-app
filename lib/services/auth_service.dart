@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 
@@ -15,6 +16,13 @@ class AuthException implements Exception {
   String toString() => message;
 }
 
+class PasswordResetCooldown extends AuthException {
+  const PasswordResetCooldown(this.delay)
+    : super('Too many attempts. Please wait before requesting another link.');
+
+  final Duration delay;
+}
+
 class AuthService {
   static String get baseUrl => ApiConfig.apiBaseUrl;
   static const _storage = FlutterSecureStorage();
@@ -22,6 +30,11 @@ class AuthService {
   static String get _roleKey => '${ApiConfig.storageNamespace}:role';
   static String get _nameKey => '${ApiConfig.storageNamespace}:name';
   static String get _emailKey => '${ApiConfig.storageNamespace}:email';
+  static String get _offlineIdentityKey =>
+      '${ApiConfig.storageNamespace}:offline_driver_identity';
+
+  static String _tokenDigest(String token) =>
+      sha256.convert(utf8.encode(token)).toString();
 
   static Future<Map<String, dynamic>> login(
     String email,
@@ -87,6 +100,23 @@ class AuthService {
 
   static Future<String?> getRole() => _storage.read(key: _roleKey);
 
+  static Future<int?> verifiedOfflineDriverId(String token) async {
+    final identity = await _storage.read(key: _offlineIdentityKey);
+    final prefix = '${_tokenDigest(token)}:';
+    return identity != null && identity.startsWith(prefix)
+        ? int.tryParse(identity.substring(prefix.length))
+        : null;
+  }
+
+  static Future<bool> rememberOfflineDriverId(String token, int driverId) async {
+    if (await getToken() != token) return false;
+    await _storage.write(
+      key: _offlineIdentityKey,
+      value: '${_tokenDigest(token)}:$driverId',
+    );
+    return await getToken() == token;
+  }
+
   static Future<String?> getNotificationAccountScope() async =>
       (await getEmail()) ?? (await getToken());
 
@@ -142,7 +172,7 @@ class AuthService {
     }
   }
 
-  static Future<void> requestPasswordReset(String email) async {
+  static Future<Duration> requestPasswordReset(String email) async {
     late final http.Response response;
     try {
       response = await http
@@ -165,14 +195,30 @@ class AuthService {
       );
     }
 
+    final headerDelay = int.tryParse(
+      response.headers['retry-after']?.trim() ?? '',
+    );
+    int? bodyDelay;
+    try {
+      final body = jsonDecode(response.body);
+      if (body is Map) bodyDelay = int.tryParse('${body['retry_after']}');
+    } on FormatException {
+      // A rate-limit response can have an empty or non-JSON body.
+    }
+    final seconds = headerDelay != null && headerDelay > 0
+        ? headerDelay
+        : bodyDelay;
     if (response.statusCode == 429) {
-      throw const AuthException('Too many attempts. Please try again later.');
+      throw PasswordResetCooldown(
+        Duration(seconds: seconds != null && seconds > 0 ? seconds : 60),
+      );
     }
     if (response.statusCode != 200) {
       throw const AuthException(
         'Unable to send the request. Please try again later.',
       );
     }
+    return Duration(seconds: seconds != null && seconds > 0 ? seconds : 0);
   }
 
   static Future<void> logout() async {
@@ -180,5 +226,6 @@ class AuthService {
     await _storage.delete(key: _roleKey);
     await _storage.delete(key: _nameKey);
     await _storage.delete(key: _emailKey);
+    await _storage.delete(key: _offlineIdentityKey);
   }
 }

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import 'auth_service.dart';
@@ -16,6 +17,14 @@ class NotificationService {
   static DateTime? _retryAt;
   static Future<List<Map<String, dynamic>>>? _loading;
   static int _revision = 0;
+  static final _inboxChanges = ValueNotifier(0);
+  static ValueListenable<int> get inboxChanges => _inboxChanges;
+
+  static Future<int?> cachedUnreadCount() async {
+    final token = await AuthService.getToken();
+    if (token == null || token != _snapshotToken) return null;
+    return _snapshot?.where((item) => item['is_read'] != true).length;
+  }
 
   static Future<List<Map<String, dynamic>>> getNotifications({
     bool refresh = false,
@@ -94,6 +103,9 @@ class NotificationService {
     _snapshot = rows;
     _fetchedAt = DateTime.now();
     final account = await AuthService.getNotificationAccountScope();
+    if (await AuthService.getToken() != token || revision != _revision) {
+      throw StateError('The notification inbox or signed-in session changed.');
+    }
     if (account != null && account.isNotEmpty) {
       unawaited(
         NotificationSoundService.instance
@@ -110,10 +122,31 @@ class NotificationService {
     return rows;
   }
 
-  static void _invalidate() {
+  static Future<void> _applyMutation(
+    String token,
+    int id, {
+    required bool deleted,
+  }) async {
+    if (await AuthService.getToken() != token) {
+      throw StateError('The signed-in session changed.');
+    }
+    if (_snapshotToken != token) return;
+
+    // An older in-flight read must not replace this acknowledged change.
     _revision++;
-    _fetchedAt = null;
     _loading = null;
+    final rows = _snapshot;
+    final index = rows?.indexWhere((row) => '${row['id']}' == '$id') ?? -1;
+    if (rows == null || index < 0) return;
+
+    final next = List<Map<String, dynamic>>.of(rows);
+    if (deleted) {
+      next.removeAt(index);
+    } else {
+      next[index] = {...next[index], 'is_read': true};
+    }
+    _snapshot = next;
+    _inboxChanges.value++;
   }
 
   static Future<void> markAsRead(int id) async {
@@ -134,7 +167,7 @@ class NotificationService {
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw Exception('Unable to mark notification as read');
     }
-    _invalidate();
+    await _applyMutation(token, id, deleted: false);
   }
 
   static Future<void> deleteNotification(int id) async {
@@ -154,7 +187,7 @@ class NotificationService {
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw Exception('Unable to delete notification');
     }
-    _invalidate();
+    await _applyMutation(token, id, deleted: true);
   }
 
   static Future<int> getUnreadCount() async {
@@ -180,7 +213,9 @@ class NotificationService {
     final notifications = await getNotifications();
     final matchingNotifications = notifications.where((notification) {
       final notificationTripId = notification['trip_id']?.toString();
-      return notificationTripId == tripId && notification['is_read'] != true;
+      return notificationTripId == tripId &&
+          notification['is_read'] != true &&
+          !('${notification['event_key'] ?? ''}'.startsWith('trip-action:'));
     });
 
     await Future.wait(

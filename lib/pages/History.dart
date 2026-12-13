@@ -10,6 +10,7 @@ import 'package:open_filex/open_filex.dart';
 
 import '../services/trip_service.dart';
 import '../services/auth_service.dart';
+import '../services/offline_trips.dart';
 import '../services/time_format.dart';
 import '../widgets/interaction_loading_overlay.dart';
 import '../widgets/recorded_trip_route.dart';
@@ -139,11 +140,23 @@ class _HistoryPageState extends State<HistoryPage> with WidgetsBindingObserver {
     }
 
     try {
+      final token = await AuthService.getToken();
+      if (token == null) throw const AuthException('Please sign in again.');
       final rawTrips = await TripService.getMyTrips(
         status: 'completed',
         search: _searchQuery.isEmpty ? null : _searchQuery,
         page: _currentPage,
         perPage: _perPage,
+      );
+      if (await AuthService.getToken() != token) {
+        throw const AuthException('The signed-in session changed.');
+      }
+      unawaited(
+        OfflineTrips.instance.cacheCompletedTrips(rawTrips, token).catchError(
+          (Object _) {
+            // Secure storage errors should not hide the online trip history.
+          },
+        ),
       );
       final nextTrips = rawTrips.map(_tripFromApi).toList();
 

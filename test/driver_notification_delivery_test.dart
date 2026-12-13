@@ -130,7 +130,7 @@ void main() {
   );
 
   test(
-    'concurrent inbox requests share one response and read invalidates it',
+    'concurrent inbox requests share one response and read updates it',
     () async {
       final response = Completer<http.Response>();
       final requested = Completer<void>();
@@ -150,7 +150,8 @@ void main() {
             (await NotificationService.getNotifications()).single['is_read'],
             true,
           );
-          expect(gets, 2);
+          expect(await NotificationService.cachedUnreadCount(), 0);
+          expect(gets, 1);
         },
         () => MockClient((request) async {
           if (request.method == 'PUT') return http.Response('{}', 200);
