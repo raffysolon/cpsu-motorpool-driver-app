@@ -93,11 +93,42 @@ class OfflineTrips {
     return raw == null ? null : jsonDecode(raw) as OfflineRow;
   }
 
-  Future<void> _save(String email, OfflineRow data) async {
-    if (await _account() != email) {
+  Future<bool> _ownsCache(String email, String token, OfflineRow data) async {
+    final driverId = await AuthService.verifiedOfflineDriverId(token);
+    return driverId != null &&
+        driverId == data['driver_id'] &&
+        await _account() == email &&
+        await AuthService.getToken() == token;
+  }
+
+  Future<OfflineRow?> _readForSession(String email, String? token) async {
+    if (token == null) return null;
+    final data = await _read(email);
+    return data != null && await _ownsCache(email, token, data) ? data : null;
+  }
+
+  Future<void> _save(String email, OfflineRow data, String token) async {
+    if (!await _ownsCache(email, token, data)) {
       throw const OfflineTripException('The signed-in account changed.');
     }
     await _storage.write(key: _key(email), value: jsonEncode(data));
+  }
+
+  Future<void> _verifySnapshot(
+    OfflineRow snapshot,
+    String email,
+    String token,
+  ) async {
+    final driverId = snapshot['driver_id'];
+    if (driverId is! int || driverId < 1) {
+      throw const OfflineTripException(
+        'The server did not verify the offline driver.',
+      );
+    }
+    if (await _account() != email ||
+        !await AuthService.rememberOfflineDriverId(token, driverId)) {
+      throw const OfflineTripException('The signed-in account changed.');
+    }
   }
 
   static List<int> _random(int length) {
@@ -159,14 +190,94 @@ class OfflineTrips {
     return jsonDecode(response.body);
   }
 
+  Future<void> cacheCompletedTrips(List<OfflineRow> trips, String token) =>
+      _serial(() async {
+        final account = await _account();
+        if (account == null || await AuthService.getToken() != token) return;
+        final data = await _readForSession(account, token);
+        if (data == null) return;
+
+        final history = offlineRows(data['confirmed_trips']);
+        final before = jsonEncode(history);
+        for (final trip in trips) {
+          final id = trip['id'];
+          if (id is! int ||
+              trip['status'] != 'completed' ||
+              trip['driver_id'] != data['driver_id']) {
+            continue;
+          }
+          _rememberCompletion(history, id, trip);
+        }
+        if (jsonEncode(history) == before ||
+            await AuthService.getToken() != token) {
+          return;
+        }
+        data['confirmed_trips'] = history;
+        await _save(account, data, token);
+      });
+
+  static void _rememberCompletion(
+    List<OfflineRow> history,
+    int id,
+    OfflineRow trip, {
+    Object? occurredAt,
+  }) {
+    final movements = offlineRows(trip['movements']);
+    final outbound = movements
+        .where((row) => row['movement_no'] == 1)
+        .firstOrNull;
+    final returning = movements
+        .where((row) => row['movement_no'] == 2)
+        .firstOrNull;
+    final prior = history.where((row) => row['trip_id'] == id).firstOrNull;
+    final vehicle = trip['vehicle'];
+    final summary = <String, dynamic>{
+      'origin': trip['origin'],
+      'destination': trip['destination'],
+      'purpose': trip['purpose'],
+      'vehicle': vehicle is Map ? vehicle['name'] ?? vehicle['plate_no'] : null,
+      'scheduled_at': trip['scheduled_departure'],
+      'started_at': outbound?['actual_departure_at'],
+      'occurred_at':
+          occurredAt ?? prior?['occurred_at'] ?? returning?['actual_arrival_at'],
+    };
+    history.removeWhere((row) => row['trip_id'] == id);
+    history.add({
+      ...?prior,
+      'trip_id': id,
+      for (final entry in summary.entries)
+        if (entry.value != null) entry.key: entry.value,
+    });
+    history.sort((a, b) {
+      final aTime = PhilippineTime.parseInstant(
+        a['occurred_at'] ?? a['scheduled_at'],
+      );
+      final bTime = PhilippineTime.parseInstant(
+        b['occurred_at'] ?? b['scheduled_at'],
+      );
+      final byTime = (aTime?.millisecondsSinceEpoch ?? 0).compareTo(
+        bTime?.millisecondsSinceEpoch ?? 0,
+      );
+      return byTime != 0
+          ? byTime
+          : (int.tryParse('${a['trip_id']}') ?? 0).compareTo(
+              int.tryParse('${b['trip_id']}') ?? 0,
+            );
+    });
+    if (history.length > 20) history.removeRange(0, history.length - 20);
+  }
+
   Future<bool> isEnrolled() async {
     final email = await _account();
-    return email != null && await _read(email) != null;
+    return email != null &&
+        await _readForSession(email, await AuthService.getToken()) != null;
   }
 
   Future<DateTime?> readyUntil() async {
     final email = await _account();
-    final data = email == null ? null : await _read(email);
+    final data = email == null
+        ? null
+        : await _readForSession(email, await AuthService.getToken());
     if (data == null) return null;
     try {
       _requireValid(data);
@@ -220,6 +331,7 @@ class OfflineTrips {
     }
     final fresh =
         await _request('my-trips/offline-snapshot', token) as OfflineRow;
+    await _verifySnapshot(fresh, email, token);
     final old = await _read(email);
     final sameDriver = old?['driver_id'] == fresh['driver_id'];
     if (old != null && !sameDriver && offlineRows(old['queue']).isNotEmpty) {
@@ -239,7 +351,7 @@ class OfflineTrips {
       'confirmed_trips': sameDriver ? (old?['confirmed_trips'] ?? []) : [],
       'notifications': sameDriver ? (old?['notifications'] ?? []) : [],
       'last_sync_at': fresh['issued_at'],
-    });
+    }, token);
     _unlockedAccount = email;
     _unlockedToken = token;
     return email;
@@ -248,10 +360,10 @@ class OfflineTrips {
   Future<String> unlock(String passphrase) => _serial(() async {
     final email = await _account();
     final token = await AuthService.getToken();
-    final data = email == null ? null : await _read(email);
-    if (email == null || data == null) {
+    final data = email == null ? null : await _readForSession(email, token);
+    if (email == null || token == null || data == null) {
       throw const OfflineTripException(
-        'Offline access must be enabled while signed in online.',
+        'Sign in online to verify or enable offline access for this account.',
       );
     }
     _requireValid(data);
@@ -277,12 +389,12 @@ class OfflineTrips {
       data['unlock_after'] = now
           .add(Duration(seconds: min(300, failures * 5)))
           .toIso8601String();
-      await _save(email, data);
+      await _save(email, data, token);
       throw const OfflineTripException('Incorrect offline passphrase.');
     }
     data['failures'] = 0;
     data.remove('unlock_after');
-    await _save(email, data);
+    await _save(email, data, token);
     _unlockedAccount = email;
     _unlockedToken = token;
     return email;
@@ -303,13 +415,19 @@ class OfflineTrips {
   }
 
   Future<OfflineRow> view(String account) async {
+    final token = _unlockedToken;
     if (_unlockedAccount != account ||
-        _unlockedToken == null ||
-        await AuthService.getToken() != _unlockedToken ||
+        token == null ||
+        await AuthService.getToken() != token ||
         await _account() != account) {
       throw const OfflineTripException('Account is locked.');
     }
-    final data = await _read(account);
+    final data = await _readForSession(account, token);
+    if (await AuthService.getToken() != token ||
+        _unlockedToken != token ||
+        _unlockedAccount != account) {
+      throw const OfflineTripException('Account is locked.');
+    }
     if (data == null) {
       throw const OfflineTripException('Offline access is unavailable.');
     }
@@ -321,7 +439,9 @@ class OfflineTrips {
     final email = await _account();
     final queue = email == null
         ? <OfflineRow>[]
-        : offlineRows((await _read(email))?['queue']);
+        : offlineRows(
+            (await _readForSession(email, await AuthService.getToken()))?['queue'],
+          );
     return (
       queue.isNotEmpty,
       queue.any((action) => action['status'] == 'review'),
@@ -355,6 +475,8 @@ class OfflineTrips {
 
   Future<void> record(String email, int tripId, int sequence) =>
       _serial(() async {
+        final token = _unlockedToken;
+        if (token == null) throw const OfflineTripException('Account is locked.');
         final data = await view(email);
         final trips = offlineRows(data['trips']);
         final trip = trips.where((row) => row['id'] == tripId).firstOrNull;
@@ -404,7 +526,7 @@ class OfflineTrips {
           'status': 'pending',
         });
         data['queue'] = queue;
-        await _save(email, data);
+        await _save(email, data, token);
       });
 
   static DateTime? scheduledTime(Object? value) =>
@@ -431,11 +553,10 @@ class OfflineTrips {
     try {
       final fresh =
           await _request('my-trips/offline-snapshot', token) as OfflineRow;
+      await _verifySnapshot(fresh, email, token);
       if (fresh['driver_id'] != data['driver_id']) {
-        throw const OfflineTripException(
-          'Driver identity changed. Sign in again.',
-          403,
-        );
+        lock();
+        return null;
       }
       final queue = offlineRows(data['queue']);
       final confirmed = offlineRows(data['confirmed_trips']);
@@ -458,15 +579,23 @@ class OfflineTrips {
               'Server acknowledgement did not match. Retry required.',
             );
           }
-          if (action['sequence'] == 4) {
-            confirmed.removeWhere((row) => row['trip_id'] == action['trip_id']);
-            confirmed.add({
-              'trip_id': action['trip_id'],
-              'occurred_at': action['occurred_at'],
-            });
-            if (confirmed.length > 20) confirmed.removeAt(0);
-          }
           final acceptedTrip = receipt['trip'];
+          if (action['sequence'] == 4) {
+            final tripId = action['trip_id'] as int;
+            final cachedTrip = offlineRows(data['trips'])
+                .where((row) => row['id'] == tripId)
+                .firstOrNull;
+            _rememberCompletion(
+              confirmed,
+              tripId,
+              {
+                ...?cachedTrip,
+                if (acceptedTrip is Map && acceptedTrip['id'] == tripId)
+                  ...OfflineRow.from(acceptedTrip),
+              },
+              occurredAt: action['occurred_at'],
+            );
+          }
           if (acceptedTrip is Map) {
             final trips = offlineRows(data['trips']);
             for (var index = 0; index < trips.length; index++) {
@@ -492,13 +621,13 @@ class OfflineTrips {
           queue.removeAt(0);
           data['queue'] = queue;
           data['confirmed_trips'] = confirmed;
-          await _save(email, data);
+          await _save(email, data, token);
         } on OfflineTripException catch (e) {
           if (![404, 409, 422].contains(e.status)) rethrow;
           action['status'] = 'review';
           action['review_reason'] = e.message;
           data['queue'] = queue;
-          await _save(email, data);
+          await _save(email, data, token);
           break;
         }
       }
@@ -518,7 +647,7 @@ class OfflineTrips {
       data['queue'] = queue;
       data['confirmed_trips'] = confirmed;
       data['last_sync_at'] = _clock().toUtc().toIso8601String();
-      await _save(email, data);
+      await _save(email, data, token);
       try {
         final notifications = await NotificationService.getNotifications(
           refresh: queue.length != originalQueueLength,
@@ -532,7 +661,7 @@ class OfflineTrips {
               },
             )
             .toList();
-        await _save(email, data);
+        await _save(email, data, token);
       } on OfflineTripException catch (e) {
         if (e.status == 401 || e.status == 403) rethrow;
       } on TimeoutException {
@@ -542,13 +671,16 @@ class OfflineTrips {
       } on StateError {
         // The inbox is independent of trip action synchronization.
       }
+      if (!await _ownsCache(email, token, data)) return null;
       _refreshAt = _clock().add(const Duration(seconds: 45));
       _retryAt = null;
       _retrySeconds = 5;
       return data;
     } catch (error) {
+      // A request from the previous sign-in cannot redirect the new one.
+      if (await AuthService.getToken() != token) return null;
       if (error is OfflineTripException && [401, 403].contains(error.status)) {
-        if (await AuthService.getToken() == token) await AuthService.logout();
+        await AuthService.logout();
       }
       final nextRetry = _clock().add(Duration(seconds: _retrySeconds));
       if (_retryAt == null || _retryAt!.isBefore(nextRetry)) {

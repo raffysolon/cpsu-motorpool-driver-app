@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../services/auth_service.dart';
@@ -21,6 +23,14 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage>
   late final Animation<Offset> _slide;
   bool _isLoading = false;
   bool _submitted = false;
+  DateTime? _retryAt;
+  Timer? _cooldownTimer;
+
+  int get _secondsRemaining {
+    final milliseconds =
+        _retryAt?.difference(DateTime.now()).inMilliseconds ?? 0;
+    return milliseconds <= 0 ? 0 : (milliseconds + 999) ~/ 1000;
+  }
 
   @override
   void initState() {
@@ -39,13 +49,32 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage>
 
   @override
   void dispose() {
+    _cooldownTimer?.cancel();
     _enterController.dispose();
     _emailController.dispose();
     super.dispose();
   }
 
+  void _startCooldown(Duration delay) {
+    if (delay <= Duration.zero) return;
+    _cooldownTimer?.cancel();
+    setState(() => _retryAt = DateTime.now().add(delay));
+    _cooldownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      setState(() {
+        if (_secondsRemaining == 0) {
+          _retryAt = null;
+          timer.cancel();
+        }
+      });
+    });
+  }
+
   Future<void> _submit() async {
-    if (_isLoading || !_formKey.currentState!.validate()) return;
+    if (_isLoading ||
+        _secondsRemaining > 0 ||
+        !_formKey.currentState!.validate()) {
+      return;
+    }
 
     FocusScope.of(context).unfocus();
     setState(() {
@@ -54,9 +83,14 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage>
     });
 
     try {
-      await AuthService.requestPasswordReset(_emailController.text.trim());
+      final delay = await AuthService.requestPasswordReset(
+        _emailController.text.trim(),
+      );
       if (!mounted) return;
       setState(() => _submitted = true);
+      _startCooldown(delay);
+    } on PasswordResetCooldown catch (error) {
+      if (mounted) _startCooldown(error.delay);
     } on AuthException catch (error) {
       if (mounted) {
         AppNotification.showMessage(error.message, isError: true);
@@ -75,6 +109,7 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage>
 
   @override
   Widget build(BuildContext context) {
+    final remaining = _secondsRemaining;
     return Scaffold(
       body: Stack(
         fit: StackFit.expand,
@@ -266,9 +301,13 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage>
                                 width: double.infinity,
                                 height: 50,
                                 child: ElevatedButton(
-                                  onPressed: _isLoading ? null : _submit,
+                                  onPressed: _isLoading || remaining > 0
+                                      ? null
+                                      : _submit,
                                   child: Text(
-                                    _submitted
+                                    remaining > 0
+                                        ? 'Try again in ${remaining}s'
+                                        : _submitted
                                         ? 'Send another link'
                                         : 'Send Reset Link',
                                     style: AppTypography.buttonLabel(

@@ -189,6 +189,52 @@ void main() {
         throwsA(isA<OfflineTripException>()),
       );
       await storage.write(key: '$scope:email', value: email);
+      await expectLater(
+        service.unlock(passphrase),
+        throwsA(isA<OfflineTripException>()),
+      );
+      now = now.add(const Duration(seconds: 6));
+      var replayRequests = 0;
+      await http.runWithClient(
+        () => service.synchronize(refresh: true),
+        () => MockClient((request) async {
+          if (request.method == 'POST') {
+            replayRequests++;
+            return jsonResponse({'message': 'Try later'}, 503);
+          }
+          return jsonResponse({
+            ...snapshot(),
+            'driver_id': 18,
+          });
+        }),
+      );
+      expect(replayRequests, 0);
+      await expectLater(
+        service.unlock(passphrase),
+        throwsA(isA<OfflineTripException>()),
+      );
+
+      await storage.write(key: '$scope:auth_token', value: 'original driver');
+      await http.runWithClient(
+        () async {
+          await expectLater(
+            service.synchronize(refresh: true),
+            throwsA(isA<OfflineTripException>()),
+          );
+        },
+        () => MockClient((request) async {
+          if (request.method == 'POST') {
+            replayRequests++;
+            expect(
+              (jsonDecode(request.body) as OfflineRow)['action_id'],
+              row['action_id'],
+            );
+            return jsonResponse({'message': 'Try later'}, 503);
+          }
+          return jsonResponse(snapshot());
+        }),
+      );
+      expect(replayRequests, 1);
       await service.unlock(passphrase);
       expect(
         offlineRows((await service.view(email))['queue']).single['action_id'],

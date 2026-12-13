@@ -1,5 +1,6 @@
 import '../services/notification_updates.dart';
 import '../widgets/app_notification.dart';
+import '../widgets/tracker_start_confirmation.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -65,6 +66,7 @@ class _DriverDashboardState extends State<DriverDashboard>
   Map<String, dynamic>? _activeTrip;
   bool _isPageVisible = true;
   bool _isNotificationCountRunning = false;
+  int _badgeRevision = 0;
   Timer? _refreshTimer;
   bool _canRequestTrips = false;
   bool _checkingAssignment = false;
@@ -75,6 +77,7 @@ class _DriverDashboardState extends State<DriverDashboard>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    NotificationService.inboxChanges.addListener(_refreshCachedBadge);
     _loadNotificationCount();
     _loadDashboardTrips();
     _loadDriverAccount();
@@ -106,6 +109,7 @@ class _DriverDashboardState extends State<DriverDashboard>
   @override
   void dispose() {
     _refreshTimer?.cancel();
+    NotificationService.inboxChanges.removeListener(_refreshCachedBadge);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -249,6 +253,21 @@ class _DriverDashboardState extends State<DriverDashboard>
     });
   }
 
+  Future<void> _refreshCachedBadge() async {
+    final revision = ++_badgeRevision;
+    try {
+      final count = await NotificationService.cachedUnreadCount();
+      if (mounted &&
+          revision == _badgeRevision &&
+          count != null &&
+          count != unreadNotifications) {
+        setState(() => unreadNotifications = count);
+      }
+    } catch (_) {
+      // Polling can reconcile the badge if secure storage is unavailable.
+    }
+  }
+
   Future<void> _loadNotificationCount({bool background = false}) async {
     if (_isNotificationCountRunning ||
         !mounted ||
@@ -256,9 +275,16 @@ class _DriverDashboardState extends State<DriverDashboard>
       return;
     }
     _isNotificationCountRunning = true;
+    final revision = _badgeRevision;
     try {
+      final token = await AuthService.getToken();
+      if (token == null) return;
       final notifications = await NotificationService.getNotifications();
       final scope = await AuthService.getNotificationAccountScope();
+      final currentToken = await AuthService.getToken();
+      if (!mounted || revision != _badgeRevision || currentToken != token) {
+        return;
+      }
       if (scope != null && scope.isNotEmpty) {
         final message = _notificationUpdates.observe(scope, notifications);
         if (message != null && mounted) AppNotification.showMessage(message);
@@ -266,7 +292,7 @@ class _DriverDashboardState extends State<DriverDashboard>
       final count = notifications
           .where((item) => item['is_read'] != true)
           .length;
-      if (mounted && unreadNotifications != count) {
+      if (unreadNotifications != count) {
         setState(() => unreadNotifications = count);
       }
     } catch (_) {
@@ -1054,6 +1080,14 @@ class _DriverDashboardState extends State<DriverDashboard>
     final action = _selectedState!.action!;
     final tripId = int.tryParse('${_activeTrip?['id']}');
     if (tripId == null) return;
+    if (action == 'Start Trip' || action == 'Start Return Trip') {
+      await confirmTrackerBeforeStart(
+        context,
+        isReturn: action == 'Start Return Trip',
+        start: () => _submitTripAction(tripId, action),
+      );
+      return;
+    }
     final result = await showModalBottomSheet<bool>(
       context: context,
       backgroundColor: Colors.white,
@@ -1076,12 +1110,8 @@ class _DriverDashboardState extends State<DriverDashboard>
                 ),
               ),
               const SizedBox(height: 12),
-              Text(
-                action == 'Start Trip'
-                    ? 'The system will record the departure time automatically.'
-                    : action == 'Start Return Trip'
-                    ? 'The system will record the return departure time automatically.'
-                    : 'The system will record the current arrival time automatically.',
+              const Text(
+                'The system will record the current arrival time automatically.',
               ),
               const SizedBox(height: 24),
               Row(
@@ -1112,40 +1142,42 @@ class _DriverDashboardState extends State<DriverDashboard>
       },
     );
 
-    if (result == true && mounted) {
-      try {
-        if (_activeTrip?['id'].toString() != tripId.toString() ||
-            _selectedState?.action != action ||
-            !_actionAvailable()) {
-          throw StateError(
-            'This trip changed. Review its latest status and try again.',
-          );
-        }
-        if (action == 'Start Trip') {
-          await TripService.startTrip(tripId);
-        } else if (action == 'Start Return Trip') {
-          await TripService.startReturnTrip(tripId);
-        } else if (action == 'End Return Trip') {
-          await TripService.endReturnTrip(tripId);
-        } else {
-          await TripService.endTrip(tripId);
-        }
-        await _loadDashboardTrips(afterPending: true);
-        if (!mounted) return;
-        final message = switch (action) {
-          'Start Trip' || 'Start Return Trip' => 'Trip started successfully.',
-          'End Return Trip' =>
-            'Trip completion confirmed. Keep the tracker powered on until GPS upload is confirmed.',
-          _ => 'Trip ended. Arrival time was recorded automatically.',
-        };
-        AppNotification.show(context, SnackBar(content: Text(message)));
-      } catch (error) {
-        if (!mounted) return;
-        AppNotification.show(
-          context,
-          SnackBar(content: Text('Unable to process trip: $error')),
+    if (result == true && mounted) await _submitTripAction(tripId, action);
+  }
+
+  Future<void> _submitTripAction(int tripId, String action) async {
+    try {
+      if (_activeTrip?['id'].toString() != tripId.toString() ||
+          _selectedState?.action != action ||
+          !_actionAvailable()) {
+        throw StateError(
+          'This trip changed. Review its latest status and try again.',
         );
       }
+      if (action == 'Start Trip') {
+        await TripService.startTrip(tripId);
+      } else if (action == 'Start Return Trip') {
+        await TripService.startReturnTrip(tripId);
+      } else if (action == 'End Return Trip') {
+        await TripService.endReturnTrip(tripId);
+      } else {
+        await TripService.endTrip(tripId);
+      }
+      await _loadDashboardTrips(afterPending: true);
+      if (!mounted) return;
+      final message = switch (action) {
+        'Start Trip' || 'Start Return Trip' => 'Trip started successfully.',
+        'End Return Trip' =>
+          'Trip completion confirmed. Keep the tracker powered on until GPS upload is confirmed.',
+        _ => 'Trip ended. Arrival time was recorded automatically.',
+      };
+      AppNotification.show(context, SnackBar(content: Text(message)));
+    } catch (error) {
+      if (!mounted) return;
+      AppNotification.show(
+        context,
+        SnackBar(content: Text('Unable to process trip: $error')),
+      );
     }
   }
 
